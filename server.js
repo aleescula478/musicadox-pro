@@ -15,6 +15,10 @@ if (!fs.existsSync(tempDir)) {
 
 const searchCache = new Map();
 
+app.get('/', (req, res) => {
+  res.send('Servidor Musicadox Activo');
+});
+
 app.get('/api/search', async (req, res) => {
   const q = (req.query.q || '').trim().toLowerCase();
   if (!q) return res.json({ tracks: [] });
@@ -61,8 +65,9 @@ function findDownloadedFile(videoId) {
 
 async function downloadWithFallback(url, outputTemplate) {
   const strategies = [
-    { format: 'bestaudio[ext=m4a]/bestaudio/best', extractorArgs: 'youtube:player_client=android,web' },
-    { format: 'bestaudio/best', extractorArgs: 'youtube:player_client=ios' },
+    { format: 'bestaudio/best', extractorArgs: 'youtube:player_client=tv_embedded,web' },
+    { format: 'bestaudio/best', extractorArgs: 'youtube:player_client=mweb,ios' },
+    { format: 'bestaudio/best', extractorArgs: 'youtube:player_client=android_vr' },
     { format: 'bestaudio/best' }
   ];
 
@@ -73,11 +78,12 @@ async function downloadWithFallback(url, outputTemplate) {
         output: outputTemplate,
         noPlaylist: true,
         noWarnings: true,
-        noCheckCertificates: true
+        noCheckCertificates: true,
+        geoBypass: true
       });
       return true;
-    } catch {
-      // Si falla una estrategia, prueba automáticamente la siguiente
+    } catch (e) {
+      console.warn('Estrategia fallida:', opts.extractorArgs || 'default', e.stderr || e.message);
     }
   }
   return false;
@@ -101,7 +107,6 @@ app.get('/api/stream', async (req, res) => {
     }
 
     if (!filePath) {
-      console.error('No se pudo obtener ningún formato válido para:', videoId);
       return res.status(500).send('No se generó el archivo de audio');
     }
 
@@ -119,5 +124,5 @@ app.get('/api/stream', async (req, res) => {
 
 const PORT = process.env.PORT || 3001;
 app.listen(PORT, () => {
-  console.log('Servidor Musicadox Blindado listo en http://localhost:' + PORT);
+  console.log('Servidor Musicadox listo en puerto ' + PORT);
 });
