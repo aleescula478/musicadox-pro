@@ -304,21 +304,31 @@ export default function App() {
     if (isOnlineStream || !track.audioBlob) {
       const streamTarget = track.streamUrl || track.playUrl;
       if (!streamTarget) return;
-      setCurrentTrack({ id: track.id, title: track.title, artist: track.user?.name || track.artist || 'Artista Online', coverUrl: track.artwork?.['480x480'] || track.artwork?.['150x150'] || track.coverUrl || null, streamUrl: streamTarget, lyrics: track.lyrics || '', isOffline: false, isFavorite: false });
-      setIsBuffering(true); setIsPlaying(true);
-      try {
-        const blob = await downloadAudioWithProgress(streamTarget);
-        if (loadingTrackIdRef.current !== track.id) return;
-        audio.src = URL.createObjectURL(blob); audio.playbackRate = playbackRate;
-        loadingTrackIdRef.current = null; setIsBuffering(false); initAudioEngine(); await audio.play();
-      } catch {
-        if (loadingTrackIdRef.current === track.id) {
-          loadingTrackIdRef.current = null; setIsBuffering(false); setIsPlaying(false);
-          alert('No se pudo cargar este audio en línea. Prueba descargarlo en segundo plano.');
-        }
-      }
+
+      setCurrentTrack({
+        id: track.id,
+        title: track.title,
+        artist: track.user?.name || track.artist || 'Artista Online',
+        coverUrl: track.artwork?.['480x480'] || track.artwork?.['150x150'] || track.coverUrl || null,
+        streamUrl: streamTarget,
+        lyrics: track.lyrics || '',
+        isOffline: false,
+        isFavorite: false
+      });
+
+      loadingTrackIdRef.current = null;
+      setIsBuffering(false);
+      audio.src = streamTarget;
+      audio.playbackRate = playbackRate;
+      initAudioEngine();
+      audio.play().catch(() => {
+        setIsPlaying(false);
+        alert('No se pudo reproducir en vivo. Intenta descargarlo con el botón ↓.');
+      });
+      setIsPlaying(true);
       return;
     }
+
 
     loadingTrackIdRef.current = null; setIsBuffering(false);
     audio.src = URL.createObjectURL(track.audioBlob); audio.playbackRate = playbackRate;
