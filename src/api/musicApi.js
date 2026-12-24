@@ -1,4 +1,4 @@
-export const SERVER_URL = 'http://localhost:3001';
+export const SERVER_URL = 'https://musicadox-pro' + '.onrender.com';
 
 const FALLBACK_NODES = [
   'https://discoveryprovider.' + 'audius.co',
