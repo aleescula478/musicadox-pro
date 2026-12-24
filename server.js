@@ -15,6 +15,14 @@ if (!fs.existsSync(tempDir)) {
 
 const searchCache = new Map();
 
+const PUBLIC_AUDIO_NODES = [
+  'https://kavin.rocks',
+  'https://adminforge.de',
+  'https://projectsegfau.lt',
+  'https://projectsegfau.lt',
+  'https://privacy.com.de'
+];
+
 app.get('/', (req, res) => {
   res.send('Servidor Musicadox Activo');
 });
@@ -63,11 +71,29 @@ function findDownloadedFile(videoId) {
   return fullPath;
 }
 
+async function fetchFromPublicNodes(videoId) {
+  for (const node of PUBLIC_AUDIO_NODES) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      const res = await fetch(node + '/streams/' + videoId, { signal: controller.signal });
+      clearTimeout(timeout);
+      if (!res.ok) continue;
+      const data = await res.json();
+      const audioStreams = (data.audioStreams || []).sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+      if (audioStreams.length > 0 && audioStreams[0].url) {
+        console.log('Audio obtenido vía nodo:', node);
+        return audioStreams[0].url;
+      }
+    } catch {}
+  }
+  return null;
+}
+
 async function downloadWithFallback(url, outputTemplate) {
   const strategies = [
     { format: 'bestaudio/best', extractorArgs: 'youtube:player_client=tv_embedded,web' },
-    { format: 'bestaudio/best', extractorArgs: 'youtube:player_client=mweb,ios' },
-    { format: 'bestaudio/best', extractorArgs: 'youtube:player_client=android_vr' },
+    { format: 'bestaudio/best', extractorArgs: 'youtube:player_client=ios,mweb' },
     { format: 'bestaudio/best' }
   ];
 
@@ -78,13 +104,10 @@ async function downloadWithFallback(url, outputTemplate) {
         output: outputTemplate,
         noPlaylist: true,
         noWarnings: true,
-        noCheckCertificates: true,
-        geoBypass: true
+        noCheckCertificates: true
       });
       return true;
-    } catch (e) {
-      console.warn('Estrategia fallida:', opts.extractorArgs || 'default', e.stderr || e.message);
-    }
+    } catch {}
   }
   return false;
 }
@@ -93,12 +116,31 @@ app.get('/api/stream', async (req, res) => {
   const videoId = req.query.id;
   if (!videoId) return res.status(400).send('Falta ID');
 
-  const url = 'https://www.' + 'youtube.com' + '/watch?v=' + videoId;
-  const outputTemplate = path.join(tempDir, videoId + '.%(ext)s');
-
-  console.log('Procesando audio ID:', videoId);
+  console.log('Solicitando audio ID:', videoId);
 
   try {
+    // 1. Intentar primero mediante nodos federados de audio (sin bloqueo de IP)
+    const directAudioUrl = await fetchFromPublicNodes(videoId);
+    if (directAudioUrl) {
+      const audioResponse = await fetch(directAudioUrl);
+      if (audioResponse.ok && audioResponse.body) {
+        res.setHeader('Content-Type', audioResponse.headers.get('content-type') || 'audio/mp4');
+        const contentLength = audioResponse.headers.get('content-length');
+        if (contentLength) res.setHeader('Content-Length', contentLength);
+
+        const reader = audioResponse.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          res.write(Buffer.from(value));
+        }
+        return res.end();
+      }
+    }
+
+    // 2. Respaldo con yt-dlp local
+    const url = 'https://www.' + 'youtube.com' + '/watch?v=' + videoId;
+    const outputTemplate = path.join(tempDir, videoId + '.%(ext)s');
     let filePath = findDownloadedFile(videoId);
 
     if (!filePath) {
@@ -107,10 +149,9 @@ app.get('/api/stream', async (req, res) => {
     }
 
     if (!filePath) {
-      return res.status(500).send('No se generó el archivo de audio');
+      return res.status(500).send('No se pudo obtener el audio desde ningún nodo');
     }
 
-    console.log('Enviando audio listo:', path.basename(filePath));
     res.sendFile(filePath, () => {
       setTimeout(() => {
         if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
@@ -118,11 +159,11 @@ app.get('/api/stream', async (req, res) => {
     });
   } catch (err) {
     console.error('Error en stream:', err);
-    res.status(500).send('No se pudo procesar el audio');
+    res.status(500).send('Error procesando el audio');
   }
 });
 
 const PORT = process.env.PORT || 3001;
 app.listen(PORT, () => {
-  console.log('Servidor Musicadox listo en puerto ' + PORT);
+  console.log('Servidor Musicadox Híbrido listo en puerto ' + PORT);
 });
