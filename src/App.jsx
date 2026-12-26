@@ -318,9 +318,9 @@ export default function App() {
 
       loadingTrackIdRef.current = null;
       setIsBuffering(false);
+      audio.crossOrigin = 'anonymous';
       audio.src = streamTarget;
       audio.playbackRate = playbackRate;
-      initAudioEngine();
       audio.play().catch(() => {
         setIsPlaying(false);
         alert('No se pudo reproducir en vivo. Intenta descargarlo con el botón ↓.');
