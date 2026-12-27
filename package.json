@@ -20,7 +20,7 @@
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "yt-dlp-exec": "^1.0.2",
+    "youtubei.js": "^13.4.0",
     "yt-search": "^2.13.1"
   },
   "devDependencies": {

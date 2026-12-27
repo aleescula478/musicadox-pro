@@ -1,13 +1,24 @@
 import express from 'express';
 import cors from 'cors';
 import ytSearch from 'yt-search';
-import youtubedl from 'yt-dlp-exec';
+import { Innertube, UniversalCache } from 'youtubei.js';
 
 const app = express();
 app.use(cors());
 
 const searchCache = new Map();
 const streamUrlCache = new Map();
+
+let ytClient = null;
+async function getYouTubeClient() {
+  if (!ytClient) {
+    ytClient = await Innertube.create({
+      cache: new UniversalCache(false),
+      generate_session_locally: true
+    });
+  }
+  return ytClient;
+}
 
 app.get('/', (req, res) => {
   res.send('Servidor Musicadox Activo');
@@ -51,46 +62,44 @@ async function resolveAudioStream(videoId) {
     return cached.data;
   }
 
-  const videoUrl = 'https://youtube.com' + videoId;
+  const yt = await getYouTubeClient();
+  const clientsToTry = ['TV_EMBEDDED', 'ANDROID', 'IOS', 'WEB'];
 
-  const info = await youtubedl(videoUrl, {
-    dumpSingleJson: true,
-    noCheckCertificates: true,
-    noWarnings: true,
-    format: 'bestaudio[ext=m4a]/bestaudio',
-    extractorArgs: 'youtube:player_client=android,ios'
-  });
-
-  const audioUrl = info?.url || info?.requested_formats?.[0]?.url;
-  if (!audioUrl) {
-    throw new Error('yt-dlp no devolvió URL de audio');
+  for (const client of clientsToTry) {
+    try {
+      const info = await yt.getBasicInfo(videoId, client);
+      const format = info.chooseFormat({ type: 'audio', quality: 'best' });
+      const url = format?.decipher(yt.session.player);
+      if (url) {
+        const resolved = {
+          url,
+          mime: format.mime_type?.split(';')[0] || 'audio/mp4'
+        };
+        streamUrlCache.set(videoId, {
+          data: resolved,
+          expires: Date.now() + 1000 * 60 * 30
+        });
+        return resolved;
+      }
+    } catch (e) {
+      console.warn(`Cliente ${client} falló para ${videoId}:`, e.message);
+    }
   }
 
-  const resolved = {
-    url: audioUrl,
-    mime: info.ext === 'webm' ? 'audio/webm' : 'audio/mp4',
-    headers: info.http_headers || {}
-  };
-
-  streamUrlCache.set(videoId, {
-    data: resolved,
-    expires: Date.now() + 1000 * 60 * 30
-  });
-
-  return resolved;
+  throw new Error('No se pudo obtener formato de audio con ningún cliente');
 }
 
 app.get('/api/stream', async (req, res) => {
   const videoId = req.query.id;
   if (!videoId) return res.status(400).send('Falta ID');
 
-  console.log('Extrayendo audio con yt-dlp para:', videoId);
+  console.log('Extrayendo audio con youtubei.js para:', videoId);
 
   try {
-    const { url: audioUrl, mime, headers } = await resolveAudioStream(videoId);
+    const { url: audioUrl, mime } = await resolveAudioStream(videoId);
 
     const fetchHeaders = {
-      'User-Agent': headers['User-Agent'] || 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36'
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36'
     };
     if (req.headers.range) {
       fetchHeaders['Range'] = req.headers.range;
@@ -122,7 +131,7 @@ app.get('/api/stream', async (req, res) => {
     }
     res.end();
   } catch (err) {
-    console.error('Error yt-dlp en:', videoId, err?.stderr || err?.message || err);
+    console.error('Error streaming en:', videoId, err?.message || err);
     res.status(502).send('Audio temporalmente no disponible');
   }
 });
