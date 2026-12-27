@@ -1,24 +1,20 @@
 import express from 'express';
 import cors from 'cors';
 import ytSearch from 'yt-search';
-import { Innertube, UniversalCache } from 'youtubei.js';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs';
+import path from 'node:path';
 
+const execFileAsync = promisify(execFile);
 const app = express();
 app.use(cors());
 
 const searchCache = new Map();
 const streamUrlCache = new Map();
 
-let ytClient = null;
-async function getYouTubeClient() {
-  if (!ytClient) {
-    ytClient = await Innertube.create({
-      cache: new UniversalCache(false),
-      generate_session_locally: true
-    });
-  }
-  return ytClient;
-}
+const LOCAL_YTDLP = path.resolve('./bin/yt-dlp');
+const YTDLP_BIN = fs.existsSync(LOCAL_YTDLP) ? LOCAL_YTDLP : 'yt-dlp';
 
 app.get('/', (req, res) => {
   res.send('Servidor Musicadox Activo');
@@ -56,63 +52,76 @@ app.get('/api/search', async (req, res) => {
   }
 });
 
-async function resolveAudioStream(videoId) {
-  const cached = streamUrlCache.get(videoId);
-  if (cached && cached.expires > Date.now()) {
-    return cached.data;
-  }
-
-  const yt = await getYouTubeClient();
-  const clientsToTry = ['TV_EMBEDDED', 'ANDROID', 'IOS', 'WEB'];
-
-  for (const client of clientsToTry) {
-    try {
-      const info = await yt.getBasicInfo(videoId, client);
-      const format = info.chooseFormat({ type: 'audio', quality: 'best' });
-      const url = format?.decipher(yt.session.player);
-      if (url) {
-        const resolved = {
-          url,
-          mime: format.mime_type?.split(';')[0] || 'audio/mp4'
-        };
-        streamUrlCache.set(videoId, {
-          data: resolved,
-          expires: Date.now() + 1000 * 60 * 30
-        });
-        return resolved;
-      }
-    } catch (e) {
-      console.warn(`Cliente ${client} falló para ${videoId}:`, e.message);
+async function resolveAudioStream(videoId, forceRefresh = false) {
+  if (!forceRefresh) {
+    const cached = streamUrlCache.get(videoId);
+    if (cached && cached.expires > Date.now()) {
+      return cached.data;
     }
   }
 
-  throw new Error('No se pudo obtener formato de audio con ningún cliente');
+  const videoUrl = 'https://youtube.com' + videoId;
+  const args = [
+    '--no-warnings',
+    '--no-check-certificates',
+    '--js-runtimes', 'node',
+    '--extractor-args', 'youtube:player_client=tv,mweb,android_vr',
+    '-f', 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio',
+    '-g',
+    videoUrl
+  ];
+
+  const { stdout } = await execFileAsync(YTDLP_BIN, args, { timeout: 25000 });
+  const audioUrl = stdout.trim().split('\n')[0]?.trim();
+
+  if (!audioUrl || !audioUrl.startsWith('http')) {
+    throw new Error('yt-dlp no devolvió una URL válida');
+  }
+
+  const resolved = {
+    url: audioUrl,
+    mime: audioUrl.includes('mime=audio%2Fwebm') ? 'audio/webm' : 'audio/mp4'
+  };
+
+  streamUrlCache.set(videoId, {
+    data: resolved,
+    expires: Date.now() + 1000 * 60 * 25
+  });
+
+  return resolved;
 }
 
 app.get('/api/stream', async (req, res) => {
   const videoId = req.query.id;
   if (!videoId) return res.status(400).send('Falta ID');
 
-  console.log('Extrayendo audio con youtubei.js para:', videoId);
+  console.log('Extrayendo audio sin cookies para:', videoId);
 
   try {
-    const { url: audioUrl, mime } = await resolveAudioStream(videoId);
+    let streamData = await resolveAudioStream(videoId, false);
 
-    const fetchHeaders = {
-      'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36'
+    const buildHeaders = () => {
+      const h = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+      };
+      if (req.headers.range) h['Range'] = req.headers.range;
+      return h;
     };
-    if (req.headers.range) {
-      fetchHeaders['Range'] = req.headers.range;
-    }
 
-    const upstream = await fetch(audioUrl, { headers: fetchHeaders });
+    let upstream = await fetch(streamData.url, { headers: buildHeaders() });
+
     if (!upstream.ok || !upstream.body) {
       streamUrlCache.delete(videoId);
-      return res.status(502).send('No se pudo leer el flujo de audio');
+      streamData = await resolveAudioStream(videoId, true);
+      upstream = await fetch(streamData.url, { headers: buildHeaders() });
+    }
+
+    if (!upstream.ok || !upstream.body) {
+      return res.status(502).send('No se pudo leer el flujo de audio: ' + upstream.status);
     }
 
     res.status(upstream.status);
-    res.setHeader('Content-Type', upstream.headers.get('content-type') || mime || 'audio/mp4');
+    res.setHeader('Content-Type', upstream.headers.get('content-type') || streamData.mime || 'audio/mp4');
     res.setHeader('Accept-Ranges', 'bytes');
 
     const len = upstream.headers.get('content-length');
@@ -131,7 +140,7 @@ app.get('/api/stream', async (req, res) => {
     }
     res.end();
   } catch (err) {
-    console.error('Error streaming en:', videoId, err?.message || err);
+    console.error('Error streaming en:', videoId, err?.stderr || err?.message || err);
     res.status(502).send('Audio temporalmente no disponible');
   }
 });
