@@ -20,7 +20,6 @@ async function ensureYtDlpBinary() {
   try {
     if (fs.existsSync(LOCAL_YTDLP)) {
       const stats = fs.statSync(LOCAL_YTDLP);
-      // El binario real pesa más de 10 MB; si pesa menos, es el HTML dañado
       if (stats.size > 10_000_000) {
         return LOCAL_YTDLP;
       }
@@ -33,6 +32,7 @@ async function ensureYtDlpBinary() {
 
     const releaseUrl =
       'https://github.com' +
+      '/' +
       'yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux';
 
     console.log('Descargando binario oficial yt-dlp_linux...');
@@ -45,7 +45,7 @@ async function ensureYtDlpBinary() {
     console.log('Binario yt-dlp listo (' + Math.round(buffer.length / 1048576) + ' MB)');
     return LOCAL_YTDLP;
   } catch (err) {
-    console.error('No se pudo descargar yt-dlp_linux, usando global:', err.message);
+    console.error('No se pudo descargar yt-dlp_linux:', err.message);
     return 'yt-dlp';
   }
 }

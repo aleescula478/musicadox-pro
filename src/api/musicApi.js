@@ -1,49 +1,28 @@
 export const SERVER_URL = 'https://musicadox-pro' + '.onrender.com';
 
-const FALLBACK_NODES = [
-  'https://discoveryprovider.' + 'audius.co',
-  'https://discoveryprovider2.' + 'audius.co'
-];
-
 export async function searchOnlineTracks(query) {
-  try {
-    const res = await fetch(SERVER_URL + '/api/search?q=' + encodeURIComponent(query));
-    if (res.ok) {
-      const json = await res.json();
-      if (json.tracks && json.tracks.length > 0) {
-        const tracks = json.tracks.map((item) => ({
+  const cleanQuery = (query || '').trim();
+  if (!cleanQuery) return { tracks: [], host: 'server' };
+
+  const searchUrl = SERVER_URL + '/api/search?q=' + encodeURIComponent(cleanQuery);
+
+  // Hasta 2 intentos por si Render estaba despertando (cold start)
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetch(searchUrl);
+      if (res.ok) {
+        const json = await res.json();
+        const tracks = (json.tracks || []).map((item) => ({
           ...item,
           playUrl: SERVER_URL + '/api/stream?id=' + item.id,
           streamUrl: SERVER_URL + '/api/stream?id=' + item.id
         }));
         return { tracks, host: 'server' };
       }
+    } catch (err) {
+      if (attempt === 2) throw new Error('No se pudo conectar con el servidor');
+      await new Promise((r) => setTimeout(r, 2000));
     }
-  } catch {}
-
-  for (const node of FALLBACK_NODES) {
-    try {
-      const url = node + '/v1/tracks/search?query=' + encodeURIComponent(query) + '&app_name=Musicadox';
-      const res = await fetch(url);
-      if (!res.ok) continue;
-      const json = await res.json();
-      const tracks = (json.data || []).map((item) => {
-        const directStream = node + '/v1/tracks/' + item.id + '/stream?app_name=Musicadox';
-        return {
-          id: String(item.id),
-          title: item.title,
-          user: { name: item.user?.name || 'Artista' },
-          artwork: {
-            '150x150': item.artwork?.['150x150'] || null,
-            '480x480': item.artwork?.['480x480'] || item.artwork?.['150x150'] || null
-          },
-          playUrl: directStream,
-          streamUrl: directStream,
-          duration: item.duration || 0
-        };
-      });
-      return { tracks, host: node };
-    } catch {}
   }
 
   throw new Error('No se pudo conectar');
