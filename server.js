@@ -60,7 +60,8 @@ async function resolveAudioStream(videoId, forceRefresh = false) {
     }
   }
 
-  const videoUrl = 'https://youtube.com' + videoId;
+  const videoUrl = 'https://www.' + 'youtube.com' + '/watch' + '?v=' + videoId;
+
   const args = [
     '--no-warnings',
     '--no-check-certificates',
