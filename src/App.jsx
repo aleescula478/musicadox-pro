@@ -97,8 +97,7 @@ export default function App() {
   const bgInputRef = useRef(null);
   const coverInputRef = useRef(null);
   const theme = THEMES[themeKey] || THEMES.nebulosa;
-
-  useEffect(() => {
+useEffect(() => {
     loadLibrary();
     loadPlaylists();
     loadSettings();
@@ -141,20 +140,30 @@ export default function App() {
       setSearchError(null);
       return;
     }
+    let cancelled = false;
     const delay = setTimeout(async () => {
       setIsSearchingOnline(true);
       setSearchError(null);
       try {
         const { tracks: res } = await searchOnlineTracks(searchQuery.trim());
-        setOnlineResults(res);
+        if (!cancelled) {
+          setOnlineResults(res);
+        }
       } catch {
-        setSearchError('No se pudo conectar al catálogo en línea. Verifica tu internet.');
-        setOnlineResults([]);
+        if (!cancelled) {
+          setSearchError('No se pudo conectar al catálogo en línea. Verifica tu internet.');
+          setOnlineResults([]);
+        }
       } finally {
-        setIsSearchingOnline(false);
+        if (!cancelled) {
+          setIsSearchingOnline(false);
+        }
       }
-    }, 500);
-    return () => clearTimeout(delay);
+    }, 600);
+    return () => {
+      cancelled = true;
+      clearTimeout(delay);
+    };
   }, [searchQuery, isOnline]);
 
   useEffect(() => {
@@ -190,6 +199,7 @@ export default function App() {
       audioCtxRef.current = ctx; analyserRef.current = analyser; filtersRef.current = { bass, mid, treble };
     } catch {}
   };
+
 
   const applyEqPreset = (key) => {
     initAudioEngine();

@@ -103,18 +103,25 @@ async function prepareAudioFile(videoId) {
       const videoUrl = 'https://www.' + 'youtube.com' + '/watch' + '?v=' + safeId;
       const outTemplate = path.join(AUDIO_TMP_DIR, `${safeId}.%(ext)s`);
 
-      const args = [
+      const baseArgs = [
         '--no-warnings',
         '--no-check-certificates',
         '--no-playlist',
         '--js-runtimes', 'node',
-        '--extractor-args', 'youtube:player_client=tv,mweb,android_vr',
         '-f', 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio',
         '-o', outTemplate,
         videoUrl
       ];
 
-      await execFileAsync(binPath, args, { timeout: 45000 });
+      try {
+        await execFileAsync(
+          binPath,
+          ['--extractor-args', 'youtube:player_client=web_creator,mediaconnect', ...baseArgs],
+          { timeout: 35000 }
+        );
+      } catch {
+        await execFileAsync(binPath, baseArgs, { timeout: 35000 });
+      }
 
       const finalFile = findCachedAudio(safeId);
       if (!finalFile) {
