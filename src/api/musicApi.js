@@ -1,4 +1,17 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
 export const SERVER_URL = 'https://musicadox-pro' + '.onrender.com';
+const NativeAudio = registerPlugin('NativeAudio');
+
+export async function resolveNativeAudioUrl(videoId, fallbackUrl) {
+  if (Capacitor.isNativePlatform() && videoId) {
+    const res = await NativeAudio.getAudioStream({ videoId: String(videoId) });
+    if (res && res.url) {
+      return res.url;
+    }
+  }
+  return fallbackUrl;
+}
 
 export async function searchOnlineTracks(query) {
   const cleanQuery = (query || '').trim();
@@ -12,16 +25,14 @@ export async function searchOnlineTracks(query) {
       if (res.ok) {
         const json = await res.json();
         const tracks = (json.tracks || []).map((item) => {
-          const titleParam = encodeURIComponent(item.title || '');
-          const artistParam = encodeURIComponent(item.user?.name || '');
           const streamEndpoint =
             SERVER_URL +
             '/api/stream?id=' +
             encodeURIComponent(item.id) +
             '&title=' +
-            titleParam +
+            encodeURIComponent(item.title || '') +
             '&artist=' +
-            artistParam;
+            encodeURIComponent(item.user?.name || '');
 
           return {
             ...item,
@@ -40,8 +51,13 @@ export async function searchOnlineTracks(query) {
   throw new Error('No se pudo conectar');
 }
 
-export async function downloadAudioWithProgress(streamUrl, onProgress, signal) {
-  const response = await fetch(streamUrl, { signal });
+export async function downloadAudioWithProgress(streamUrl, onProgress, signal, videoId = null) {
+  let targetUrl = streamUrl;
+  if (Capacitor.isNativePlatform() && videoId) {
+    targetUrl = await resolveNativeAudioUrl(videoId, streamUrl);
+  }
+
+  const response = await fetch(targetUrl, { signal });
   if (!response.ok) throw new Error('Error al descargar el audio');
 
   const contentLength = response.headers.get('content-length');
