@@ -13,8 +13,44 @@ app.use(cors());
 const searchCache = new Map();
 const streamUrlCache = new Map();
 
-const LOCAL_YTDLP = path.resolve('./bin/yt-dlp');
-const YTDLP_BIN = fs.existsSync(LOCAL_YTDLP) ? LOCAL_YTDLP : 'yt-dlp';
+const BIN_DIR = path.resolve('./bin');
+const LOCAL_YTDLP = path.join(BIN_DIR, 'yt-dlp');
+
+async function ensureYtDlpBinary() {
+  try {
+    if (fs.existsSync(LOCAL_YTDLP)) {
+      const stats = fs.statSync(LOCAL_YTDLP);
+      // El binario real pesa más de 10 MB; si pesa menos, es el HTML dañado
+      if (stats.size > 10_000_000) {
+        return LOCAL_YTDLP;
+      }
+      fs.unlinkSync(LOCAL_YTDLP);
+    }
+
+    if (!fs.existsSync(BIN_DIR)) {
+      fs.mkdirSync(BIN_DIR, { recursive: true });
+    }
+
+    const releaseUrl =
+      'https://github.com' +
+      'yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux';
+
+    console.log('Descargando binario oficial yt-dlp_linux...');
+    const res = await fetch(releaseUrl);
+    if (!res.ok) throw new Error('Error descargando yt-dlp: ' + res.status);
+
+    const buffer = Buffer.from(await res.arrayBuffer());
+    fs.writeFileSync(LOCAL_YTDLP, buffer);
+    fs.chmodSync(LOCAL_YTDLP, 0o755);
+    console.log('Binario yt-dlp listo (' + Math.round(buffer.length / 1048576) + ' MB)');
+    return LOCAL_YTDLP;
+  } catch (err) {
+    console.error('No se pudo descargar yt-dlp_linux, usando global:', err.message);
+    return 'yt-dlp';
+  }
+}
+
+let ytdlpReadyPromise = ensureYtDlpBinary();
 
 app.get('/', (req, res) => {
   res.send('Servidor Musicadox Activo');
@@ -60,8 +96,8 @@ async function resolveAudioStream(videoId, forceRefresh = false) {
     }
   }
 
+  const binPath = await ytdlpReadyPromise;
   const videoUrl = 'https://www.' + 'youtube.com' + '/watch' + '?v=' + videoId;
-
   const args = [
     '--no-warnings',
     '--no-check-certificates',
@@ -72,7 +108,7 @@ async function resolveAudioStream(videoId, forceRefresh = false) {
     videoUrl
   ];
 
-  const { stdout } = await execFileAsync(YTDLP_BIN, args, { timeout: 25000 });
+  const { stdout } = await execFileAsync(binPath, args, { timeout: 25000 });
   const audioUrl = stdout.trim().split('\n')[0]?.trim();
 
   if (!audioUrl || !audioUrl.startsWith('http')) {
@@ -96,7 +132,7 @@ app.get('/api/stream', async (req, res) => {
   const videoId = req.query.id;
   if (!videoId) return res.status(400).send('Falta ID');
 
-  console.log('Extrayendo audio sin cookies para:', videoId);
+  console.log('Extrayendo audio para:', videoId);
 
   try {
     let streamData = await resolveAudioStream(videoId, false);
