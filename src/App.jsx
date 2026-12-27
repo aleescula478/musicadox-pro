@@ -1,10 +1,11 @@
+import { searchOnlineTracks, downloadAudioWithProgress, resolveNativeAudioUrl } from './api/musicApi';
+
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Home, Search, Library, Play, Pause, Heart, Plus, Settings, Shuffle,
   Wifi, WifiOff, Music, Palette, Sliders, ListPlus, Loader2, ArrowDownCircle
 } from 'lucide-react';
 import { db, saveTrackOffline } from './db/database';
-import { searchOnlineTracks, downloadAudioWithProgress } from './api/musicApi';
 import TrackRow from './components/TrackRow';
 import BottomSheets from './components/BottomSheets';
 import FullPlayer from './components/FullPlayer';
@@ -236,8 +237,7 @@ useEffect(() => {
     reader.onload = async () => { setCustomBg(reader.result); await db.settings.put({ key: 'customBg', value: reader.result }); };
     reader.readAsDataURL(file);
   };
-
-  const handleCoverUpload = async (e) => {
+const handleCoverUpload = async (e) => {
     const file = e.target.files[0]; if (!file || !currentTrack) return;
     const reader = new FileReader();
     reader.onload = async () => {
@@ -283,7 +283,7 @@ useEffect(() => {
     try {
       const blob = await downloadAudioWithProgress(item.streamUrl, ({ percent, loadedMB, totalMB }) => {
         setDownloadQueue((prev) => prev.map((d) => (d.id === item.id ? { ...d, percent, loadedMB, totalMB } : d)));
-      }, ctrl.signal);
+      }, ctrl.signal, item.id);
       await saveTrackOffline({ title: item.title, artist: item.user?.name || 'Artista Online', album: 'Descargas Musicadox', coverUrl: item.artwork?.['480x480'] || item.artwork?.['150x150'] || null, lyrics: '', duration: item.duration || 0 }, blob);
       setDownloadQueue((prev) => prev.map((d) => (d.id === item.id ? { ...d, status: 'completed', percent: 100 } : d)));
       await loadLibrary();
@@ -312,33 +312,43 @@ useEffect(() => {
     setProgress(0); setDuration(0); loadingTrackIdRef.current = track.id;
 
     if (isOnlineStream || !track.audioBlob) {
-      const streamTarget = track.streamUrl || track.playUrl;
-      if (!streamTarget) return;
+      const rawTarget = track.streamUrl || track.playUrl;
+      if (!rawTarget) return;
 
       setCurrentTrack({
         id: track.id,
         title: track.title,
         artist: track.user?.name || track.artist || 'Artista Online',
         coverUrl: track.artwork?.['480x480'] || track.artwork?.['150x150'] || track.coverUrl || null,
-        streamUrl: streamTarget,
+        streamUrl: rawTarget,
         lyrics: track.lyrics || '',
         isOffline: false,
         isFavorite: false
       });
 
-      loadingTrackIdRef.current = null;
-      setIsBuffering(false);
-      audio.crossOrigin = 'anonymous';
-      audio.src = streamTarget;
-      audio.playbackRate = playbackRate;
-      audio.play().catch(() => {
+      setIsBuffering(true);
+      try {
+        const streamTarget = await resolveNativeAudioUrl(track.id, rawTarget);
+        if (loadingTrackIdRef.current !== track.id) return;
+
+        loadingTrackIdRef.current = null;
+        setIsBuffering(false);
+        audio.crossOrigin = 'anonymous';
+        audio.src = streamTarget;
+        audio.playbackRate = playbackRate;
+        audio.play().catch(() => {
+          setIsPlaying(false);
+          alert('No se pudo reproducir en vivo. Intenta descargarlo con el botón ↓.');
+        });
+        setIsPlaying(true);
+      } catch (err) {
+        loadingTrackIdRef.current = null;
+        setIsBuffering(false);
         setIsPlaying(false);
-        alert('No se pudo reproducir en vivo. Intenta descargarlo con el botón ↓.');
-      });
-      setIsPlaying(true);
+        alert('Error al obtener audio: ' + (err?.message || 'Intenta descargarlo con ↓'));
+      }
       return;
     }
-
 
     loadingTrackIdRef.current = null; setIsBuffering(false);
     audio.src = URL.createObjectURL(track.audioBlob); audio.playbackRate = playbackRate;
@@ -357,6 +367,7 @@ useEffect(() => {
   const playPrev = () => {
     if (!tracks.length) return;
     if (audioRef.current.currentTime > 3) { audioRef.current.currentTime = 0; return; }
+
     const idx = tracks.findIndex((t) => t.id === currentTrack?.id);
     playTrack(tracks[idx === -1 ? 0 : (idx - 1 + tracks.length) % tracks.length]);
   };
