@@ -51,7 +51,7 @@ async function resolveAudioStream(videoId) {
     return cached.data;
   }
 
-  const videoUrl = `https://youtube.com{videoId}`;
+  const videoUrl = 'https://youtube.com' + videoId;
 
   const info = await youtubedl(videoUrl, {
     dumpSingleJson: true,
