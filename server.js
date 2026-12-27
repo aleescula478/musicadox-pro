@@ -1,150 +1,114 @@
 import express from 'express';
 import cors from 'cors';
 import ytSearch from 'yt-search';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
 
-const execFileAsync = promisify(execFile);
 const app = express();
 app.use(cors());
 
 const searchCache = new Map();
-const pendingDownloads = new Map();
+const streamCache = new Map();
 
-const BIN_DIR = path.resolve('./bin');
-const LOCAL_YTDLP = path.join(BIN_DIR, 'yt-dlp');
-const AUDIO_TMP_DIR = path.join(os.tmpdir(), 'musicadox_cache');
+const AUDIUS_NODES = [
+  'https://audius.co',
+  'https://audius.co',
+  'https://cultur3stake.com'
+];
 
-if (!fs.existsSync(AUDIO_TMP_DIR)) {
-  fs.mkdirSync(AUDIO_TMP_DIR, { recursive: true });
+function cleanTrackTitle(rawTitle, rawArtist) {
+  let clean = (rawTitle || '')
+    .replace(/【[^】]*】/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/official\s*(music)?\s*video|lyric\s*video|audio|mv|hd|4k|歌ってみた|live\s*performance/gi, ' ')
+    .replace(/[^\p{L}\p{N}\s'-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!clean && rawArtist) clean = rawArtist;
+  return clean || rawTitle || '';
 }
 
-async function ensureYtDlpBinary() {
-  try {
-    if (fs.existsSync(LOCAL_YTDLP)) {
-      const stats = fs.statSync(LOCAL_YTDLP);
-      if (stats.size > 10_000_000) {
-        return LOCAL_YTDLP;
+async function resolveFromSaavn(query) {
+  const endpoints = [
+    `https://saavn.dev{encodeURIComponent(query)}&limit=5`,
+    `https://vercel.app{encodeURIComponent(query)}`
+  ];
+
+  for (const url of endpoints) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 7000);
+      const res = await fetch(url, { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!res.ok) continue;
+
+      const json = await res.json();
+      const results = json?.data?.results || json?.results || [];
+      for (const song of results) {
+        const downloads = song.downloadUrl || [];
+        const best = downloads[downloads.length - 1];
+        const audioUrl = best?.url || best?.link;
+        if (audioUrl && audioUrl.startsWith('http')) {
+          return { url: audioUrl, mime: 'audio/mp4' };
+        }
       }
-      fs.unlinkSync(LOCAL_YTDLP);
-    }
-
-    if (!fs.existsSync(BIN_DIR)) {
-      fs.mkdirSync(BIN_DIR, { recursive: true });
-    }
-
-    const releaseUrl =
-      'https://github.com' +
-      '/' +
-      'yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux';
-
-    console.log('Descargando binario oficial yt-dlp_linux...');
-    const res = await fetch(releaseUrl);
-    if (!res.ok) throw new Error('Error descargando yt-dlp: ' + res.status);
-
-    const buffer = Buffer.from(await res.arrayBuffer());
-    fs.writeFileSync(LOCAL_YTDLP, buffer);
-    fs.chmodSync(LOCAL_YTDLP, 0o755);
-    console.log('Binario yt-dlp listo (' + Math.round(buffer.length / 1048576) + ' MB)');
-    return LOCAL_YTDLP;
-  } catch (err) {
-    console.error('No se pudo descargar yt-dlp_linux:', err.message);
-    return 'yt-dlp';
+    } catch {}
   }
-}
-
-let ytdlpReadyPromise = ensureYtDlpBinary();
-
-setInterval(() => {
-  try {
-    const now = Date.now();
-    for (const file of fs.readdirSync(AUDIO_TMP_DIR)) {
-      const fullPath = path.join(AUDIO_TMP_DIR, file);
-      const stat = fs.statSync(fullPath);
-      if (now - stat.mtimeMs > 20 * 60 * 1000) {
-        fs.unlinkSync(fullPath);
-      }
-    }
-  } catch {}
-}, 5 * 60 * 1000);
-
-function findCachedAudio(safeId) {
-  try {
-    const files = fs.readdirSync(AUDIO_TMP_DIR);
-    const match = files.find(
-      (f) => f.startsWith(safeId + '.') && !f.endsWith('.part') && !f.endsWith('.ytdl')
-    );
-    if (!match) return null;
-    const fullPath = path.join(AUDIO_TMP_DIR, match);
-    if (fs.statSync(fullPath).size > 10000) {
-      return fullPath;
-    }
-  } catch {}
   return null;
 }
 
-async function prepareAudioFile(videoId) {
-  const safeId = videoId.replace(/[^a-zA-Z0-9_-]/g, '');
-  if (!safeId) throw new Error('ID inválido');
+async function resolveFromAudius(query) {
+  for (const node of AUDIUS_NODES) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 6000);
+      const url = `${node}/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=Musicadox`;
+      const res = await fetch(url, { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!res.ok) continue;
 
-  const existing = findCachedAudio(safeId);
-  if (existing) return existing;
+      const json = await res.json();
+      const track = (json?.data || [])[0];
+      if (track?.id) {
+        return {
+          url: `${node}/v1/tracks/${track.id}/stream?app_name=Musicadox`,
+          mime: 'audio/mpeg'
+        };
+      }
+    } catch {}
+  }
+  return null;
+}
 
-  if (pendingDownloads.has(safeId)) {
-    return pendingDownloads.get(safeId);
+async function resolveAudioByMetadata(videoId, title, artist) {
+  const cacheKey = `${videoId}_${title}`;
+  const cached = streamCache.get(cacheKey);
+  if (cached && cached.expires > Date.now()) {
+    return cached.data;
   }
 
-  const downloadPromise = (async () => {
-    try {
-      const binPath = await ytdlpReadyPromise;
-      const videoUrl = 'https://www.' + 'youtube.com' + '/watch' + '?v=' + safeId;
-      const outTemplate = path.join(AUDIO_TMP_DIR, `${safeId}.%(ext)s`);
+  const cleanedTitle = cleanTrackTitle(title, artist);
+  const queries = [
+    `${cleanedTitle} ${artist || ''}`.trim(),
+    cleanedTitle,
+    title
+  ].filter(Boolean);
 
-      const baseArgs = [
-        '--no-warnings',
-        '--no-check-certificates',
-        '--no-playlist',
-        '--js-runtimes', 'node',
-        '-f', 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio',
-        '-o', outTemplate,
-        videoUrl
-      ];
-
-      try {
-        await execFileAsync(
-          binPath,
-          ['--extractor-args', 'youtube:player_client=web_creator,mediaconnect', ...baseArgs],
-          { timeout: 35000 }
-        );
-      } catch {
-        await execFileAsync(binPath, baseArgs, { timeout: 35000 });
-      }
-
-      const finalFile = findCachedAudio(safeId);
-      if (!finalFile) {
-        throw new Error('Archivo de audio vacío o no generado');
-      }
-
-      return finalFile;
-    } catch (err) {
-      try {
-        for (const f of fs.readdirSync(AUDIO_TMP_DIR)) {
-          if (f.startsWith(safeId + '.')) {
-            fs.unlinkSync(path.join(AUDIO_TMP_DIR, f));
-          }
-        }
-      } catch {}
-      throw err;
-    } finally {
-      pendingDownloads.delete(safeId);
+  for (const q of queries) {
+    const saavn = await resolveFromSaavn(q);
+    if (saavn) {
+      streamCache.set(cacheKey, { data: saavn, expires: Date.now() + 1000 * 60 * 60 });
+      return saavn;
     }
-  })();
 
-  pendingDownloads.set(safeId, downloadPromise);
-  return downloadPromise;
+    const audius = await resolveFromAudius(q);
+    if (audius) {
+      streamCache.set(cacheKey, { data: audius, expires: Date.now() + 1000 * 60 * 60 });
+      return audius;
+    }
+  }
+
+  throw new Error('No se encontró fuente de audio abierta para: ' + cleanedTitle);
 }
 
 app.get('/', (req, res) => {
@@ -185,18 +149,50 @@ app.get('/api/search', async (req, res) => {
 });
 
 app.get('/api/stream', async (req, res) => {
-  const videoId = req.query.id;
-  if (!videoId) return res.status(400).send('Falta ID');
+  const videoId = req.query.id || '';
+  const title = req.query.title || '';
+  const artist = req.query.artist || '';
 
-  console.log('Preparando audio para:', videoId);
+  if (!videoId && !title) return res.status(400).send('Falta ID o título');
+
+  console.log('Resolviendo audio abierto para:', title || videoId);
 
   try {
-    const filePath = await prepareAudioFile(videoId);
-    const mime = filePath.endsWith('.webm') ? 'audio/webm' : 'audio/mp4';
-    res.setHeader('Content-Type', mime);
-    res.sendFile(filePath);
+    const { url: audioUrl, mime } = await resolveAudioByMetadata(videoId, title, artist);
+
+    const fetchHeaders = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+    };
+    if (req.headers.range) {
+      fetchHeaders['Range'] = req.headers.range;
+    }
+
+    const upstream = await fetch(audioUrl, { headers: fetchHeaders });
+    if (!upstream.ok || !upstream.body) {
+      return res.status(502).send('No se pudo leer el flujo de audio');
+    }
+
+    res.status(upstream.status);
+    res.setHeader('Content-Type', upstream.headers.get('content-type') || mime || 'audio/mp4');
+    res.setHeader('Accept-Ranges', 'bytes');
+
+    const len = upstream.headers.get('content-length');
+    if (len) res.setHeader('Content-Length', len);
+
+    const contentRange = upstream.headers.get('content-range');
+    if (contentRange) res.setHeader('Content-Range', contentRange);
+
+    const reader = upstream.body.getReader();
+    req.on('close', () => reader.cancel().catch(() => {}));
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      res.write(Buffer.from(value));
+    }
+    res.end();
   } catch (err) {
-    console.error('Error preparando audio:', videoId, err?.stderr || err?.message || err);
+    console.error('Error resolviendo audio:', title || videoId, err.message);
     if (!res.headersSent) {
       res.status(502).send('Audio temporalmente no disponible');
     }

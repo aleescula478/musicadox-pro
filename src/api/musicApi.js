@@ -6,20 +6,32 @@ export async function searchOnlineTracks(query) {
 
   const searchUrl = SERVER_URL + '/api/search?q=' + encodeURIComponent(cleanQuery);
 
-  // Hasta 2 intentos por si Render estaba despertando (cold start)
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const res = await fetch(searchUrl);
       if (res.ok) {
         const json = await res.json();
-        const tracks = (json.tracks || []).map((item) => ({
-          ...item,
-          playUrl: SERVER_URL + '/api/stream?id=' + item.id,
-          streamUrl: SERVER_URL + '/api/stream?id=' + item.id
-        }));
+        const tracks = (json.tracks || []).map((item) => {
+          const titleParam = encodeURIComponent(item.title || '');
+          const artistParam = encodeURIComponent(item.user?.name || '');
+          const streamEndpoint =
+            SERVER_URL +
+            '/api/stream?id=' +
+            encodeURIComponent(item.id) +
+            '&title=' +
+            titleParam +
+            '&artist=' +
+            artistParam;
+
+          return {
+            ...item,
+            playUrl: streamEndpoint,
+            streamUrl: streamEndpoint
+          };
+        });
         return { tracks, host: 'server' };
       }
-    } catch (err) {
+    } catch {
       if (attempt === 2) throw new Error('No se pudo conectar con el servidor');
       await new Promise((r) => setTimeout(r, 2000));
     }
